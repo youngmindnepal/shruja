@@ -1,0 +1,546 @@
+// prisma/schema.prisma
+
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+}
+
+enum Status {
+  active
+  inactive
+}
+
+model User {
+  id                 Int                      @id @default(autoincrement())
+  name               String?
+  email              String                   @unique
+  password           String
+  phone              String?
+  address            String?
+  profilePicture     String?
+  status             Status                   @default(active)
+  needsPasswordReset Boolean                  @default(false)
+  createdAt          DateTime                 @default(now())
+  
+  roleId             Int?
+  role               Role?                    @relation(fields: [roleId], references: [id])
+  
+  userPermissionOverrides UserPermissionOverride[]
+  userDepartments       UserDepartment[]
+  headedDepartments     Department[]             @relation("HeadOfDepartment")
+  preadmissionCounselor   Preadmission[]           @relation("PreadmissionCounselor")
+  followUpCounselor       FollowUp[]               @relation("FollowUpCounselor")
+  faculty              Faculty?                  @relation("UserFaculty")
+  student              Student?                  @relation("UserStudent")
+
+  @@index([email])
+  @@index([status])
+  @@index([email, status])
+}
+
+model Role {
+  id          Int              @id @default(autoincrement())
+  name        String           @unique
+  description String?
+
+  users       User[]
+  permissions RolePermission[]
+
+  createdAt   DateTime         @default(now())
+  updatedAt   DateTime         @updatedAt
+}
+
+model Permission {
+  id          Int              @id @default(autoincrement())
+  name        String           @unique
+  description String?
+  resource    String
+  action      String
+  category    String?
+  
+  roles       RolePermission[]
+  userOverrides UserPermissionOverride[]
+  
+  createdAt   DateTime         @default(now())
+  updatedAt   DateTime         @updatedAt
+
+  @@unique([resource, action])
+}
+
+model RolePermission {
+  roleId       Int
+  permissionId Int
+
+  role         Role       @relation(fields: [roleId], references: [id], onDelete: Cascade)
+  permission   Permission @relation(fields: [permissionId], references: [id], onDelete: Cascade)
+
+  @@id([roleId, permissionId])
+}
+
+model UserPermissionOverride {
+  id           Int        @id @default(autoincrement())
+  userId       Int
+  permissionId Int
+  isGranted    Boolean    @default(true)
+
+  user         User       @relation(fields: [userId], references: [id], onDelete: Cascade)
+  permission   Permission @relation(fields: [permissionId], references: [id], onDelete: Cascade)
+
+  createdAt    DateTime   @default(now())
+  updatedAt    DateTime   @updatedAt
+
+  @@unique([userId, permissionId])
+  @@index([userId])
+  @@index([permissionId])
+}
+
+model Department {
+  id                 Int                        @id @default(autoincrement())
+  name               String                     @unique
+  code               String                     @unique
+  description        String?
+  status             DepartmentStatus           @default(active)
+  
+  headOfDepartmentId Int?
+  headOfDepartment   User?                      @relation("HeadOfDepartment", fields: [headOfDepartmentId], references: [id])
+  
+  userDepartments          UserDepartment[]
+  courses                  Course[]
+  courseLists              CourseList[]
+  batches                  Batch[]
+  preadmissionDepartments  PreadmissionDepartment[]
+  classrooms               Classroom[]
+  students                 Student[]
+  
+  createdAt          DateTime                   @default(now())
+  updatedAt          DateTime                   @updatedAt
+}
+
+model UserDepartment {
+  id           Int        @id @default(autoincrement())
+  userId       Int
+  departmentId Int
+  isPrimary    Boolean    @default(false)
+  assignedAt   DateTime   @default(now())
+  assignedBy   Int?
+
+  user         User       @relation(fields: [userId], references: [id], onDelete: Cascade)
+  department   Department @relation(fields: [departmentId], references: [id], onDelete: Cascade)
+  faculties    Faculty[]  @relation("FacultyUserDepartment")
+
+  @@unique([userId, departmentId])
+  @@index([userId])
+  @@index([departmentId])
+}
+
+enum DepartmentStatus {
+  active
+  inactive
+}
+
+model Course {
+  id              Int              @id @default(autoincrement())
+  name            String
+  code            String           @unique
+  credits         Int?
+  description     String?
+  lecture         Int?
+  tutorial        Int?
+  practical       Int?
+  noncredit       Boolean          @default(false)
+  courseType      CourseType       @default(core)
+  semester        Semester         @default(semester1)
+  syllabus        String?
+  
+  departmentId    Int
+  department      Department       @relation(fields: [departmentId], references: [id], onDelete: Cascade)
+  
+  courseLists     CourseList[]
+  classrooms      Classroom[]
+  
+  createdAt       DateTime         @default(now())
+  updatedAt       DateTime         @updatedAt
+  
+  @@index([departmentId])
+  @@index([code])
+}
+
+model CourseList {
+  id              Int              @id @default(autoincrement())
+
+  departmentId    Int
+  department      Department       @relation(fields: [departmentId], references: [id], onDelete: Cascade)
+
+  batchId         Int
+  batch           Batch            @relation(fields: [batchId], references: [id], onDelete: Cascade)
+  
+  courseId        Int
+  course          Course           @relation(fields: [courseId], references: [id], onDelete: Cascade)
+  
+  semester        Semester         @default(semester1)
+  isActive        Boolean          @default(true)
+  
+  createdAt       DateTime         @default(now())
+  updatedAt       DateTime         @updatedAt
+  
+  @@unique([batchId, courseId, semester])
+  @@index([batchId])
+  @@index([courseId])
+  @@index([semester])
+}
+
+model Batch {
+  id          Int          @id @default(autoincrement())
+  name        String       @unique
+  startDate   DateTime
+  endDate     DateTime
+  status      BatchStatus  @default(active)
+  
+  departments   Department[]
+  courseLists   CourseList[]
+  classrooms    Classroom[]
+  students      Student[]
+  batchPreference BatchPreference?
+  
+  createdAt   DateTime     @default(now())
+  updatedAt   DateTime     @updatedAt
+
+  @@index([name])
+}
+
+model Classroom {
+  id           Int        @id @default(autoincrement())
+  name         String
+  code         String?
+  capacity     Int?
+  status       String     @default("inactive")
+  semester     String?    @default("semester1")
+  
+  batchId      Int
+  batch        Batch      @relation(fields: [batchId], references: [id], onDelete: Cascade)
+  
+  departmentId Int?
+  department   Department? @relation(fields: [departmentId], references: [id])
+  courseId     Int?       // ADD THIS
+  course       Course?    @relation(fields: [courseId], references: [id]) // ADD THIS
+  attendances   Attendance[]
+  attendanceSummaries AttendanceSummary[]
+  classSessions ClassSession[]
+  enrollments   ClassroomEnrollment[]
+  facultyId     Int?
+  faculty       Faculty?   @relation(fields: [facultyId], references: [id])
+
+  createdAt    DateTime   @default(now())
+  updatedAt    DateTime   @updatedAt
+  
+  @@index([batchId])
+}
+model ClassroomEnrollment {
+  id              Int              @id @default(autoincrement())
+  studentId       Int
+  classroomId     Int
+  enrolledAt      DateTime         @default(now())
+  status          EnrollmentStatus @default(active)
+  
+  student         Student          @relation(fields: [studentId], references: [id], onDelete: Cascade)
+  classroom       Classroom        @relation(fields: [classroomId], references: [id], onDelete: Cascade)
+  
+  @@unique([studentId, classroomId])
+  @@index([classroomId])
+  @@index([studentId])
+}
+
+enum EnrollmentStatus {
+  active
+  dropped
+  completed
+}
+enum CourseType {
+  core
+  elective
+}
+
+enum Semester {
+  semester1
+  semester2
+  semester3
+  semester4
+  semester5
+  semester6
+  semester7
+  semester8
+}
+
+model Preadmission {
+  id              Int       @id @default(autoincrement())
+  studentName     String
+  phone           String
+  address         String?
+  email           String?
+  date            DateTime  @default(now())
+  referralSource  String?
+  referralName    String?
+  previousCollege String?
+  gpa             Float?
+  notes           String?
+  status          String    @default("pending")
+  
+  preadmissionDepartments PreadmissionDepartment[]
+  
+  counselorId     Int?
+  counselor       User?     @relation("PreadmissionCounselor", fields: [counselorId], references: [id])
+  
+  agentId         Int?
+  agent           Agent?    @relation(fields: [agentId], references: [id])
+  
+  followUps       FollowUp[]
+  
+  createdAt       DateTime  @default(now())
+  updatedAt       DateTime  @updatedAt
+
+  @@index([referralSource])
+  @@index([agentId])
+  @@index([counselorId])
+}
+
+model PreadmissionDepartment {
+  id               Int       @id @default(autoincrement())
+  
+  preadmissionId   Int
+  preadmission     Preadmission @relation(fields: [preadmissionId], references: [id], onDelete: Cascade)
+  
+  departmentId     Int
+  department       Department   @relation(fields: [departmentId], references: [id], onDelete: Cascade)
+  
+  @@unique([preadmissionId, departmentId])
+}
+
+model Agent {
+  id              Int       @id @default(autoincrement())
+  name            String
+  phone           String?   @unique
+  email           String?   @unique
+  address         String?
+  company         String?
+  commission      Float?
+  status          AgentStatus @default(active)
+  notes           String?
+  
+  preadmissions   Preadmission[]
+  
+  createdAt       DateTime  @default(now())
+  updatedAt       DateTime  @updatedAt
+  
+  @@index([name])
+  @@index([phone])
+}
+
+model FollowUp {
+  id              Int       @id @default(autoincrement())
+  followUpDate    DateTime
+  notes           String?
+  status          String    @default("pending")
+  outcome         String?
+  
+  preadmissionId  Int
+  preadmission    Preadmission @relation(fields: [preadmissionId], references: [id], onDelete: Cascade)
+  
+  counselorId     Int?
+  counselor       User?     @relation("FollowUpCounselor", fields: [counselorId], references: [id])
+  
+  createdAt       DateTime  @default(now())
+  updatedAt       DateTime  @updatedAt
+  
+  @@index([preadmissionId])
+  @@index([followUpDate])
+  @@index([counselorId])
+  @@index([status])
+}
+
+model Student {
+  id               Int        @id @default(autoincrement())
+  name             String
+  email            String?    @unique
+  phone            String?    @unique
+  address          String?
+  enrollmentNo     String?    @unique
+  rollNo           String?
+  dateOfBirth      DateTime?
+  gender           String?
+  profilePicture   String?
+  status           Status     @default(active)
+  inactiveDate     DateTime?
+  examRollNumber   String?    @unique
+  enrollmentDate   DateTime?  @default(now())
+  bloodGroup       String?
+  guardianName     String?
+  guardianContact  String?
+  guardianEmail    String?
+  emergencyContact String?
+
+  userId           Int?       @unique
+  user             User?      @relation("UserStudent", fields: [userId], references: [id])
+
+  batchId          Int?
+  batch            Batch?     @relation(fields: [batchId], references: [id])
+  
+  departmentId     Int?
+  department       Department? @relation(fields: [departmentId], references: [id])
+  
+  classroomEnrollments ClassroomEnrollment[]
+  attendances         Attendance[]
+  attendanceSummaries AttendanceSummary[]
+
+  
+  createdAt        DateTime   @default(now())
+  updatedAt        DateTime   @updatedAt
+
+  @@index([batchId])
+  @@index([enrollmentNo])
+  @@index([departmentId])
+}
+
+model Faculty {
+  id              Int              @id @default(autoincrement())
+  name            String
+  phone           String?          @unique
+  email           String?          @unique
+  address         String?
+  joinedDate      DateTime         @default(now())
+  cv              String?
+  designation     String?
+  qualification   String?
+  specialization  String?
+  profilePicture  String? 
+  status          FacultyStatus    @default(active)
+  
+  userId          Int?             @unique
+  user            User?            @relation("UserFaculty", fields: [userId], references: [id])
+  
+  userDepartmentId Int?
+  userDepartment   UserDepartment? @relation("FacultyUserDepartment", fields: [userDepartmentId], references: [id])
+  classSessions    ClassSession[]
+  classrooms       Classroom[]
+  
+  createdAt       DateTime         @default(now())
+  updatedAt       DateTime         @updatedAt
+  
+  @@index([userDepartmentId])
+}
+
+enum BatchStatus {
+  active
+  inactive
+  completed
+}
+
+enum AgentStatus {
+  active
+  inactive
+}
+
+enum FacultyStatus {
+  active
+  inactive
+}
+
+// prisma/schema.prisma - Add this model
+model BatchPreference {
+  id              Int      @id @default(autoincrement())
+  batchId         Int      @unique
+  batch           Batch    @relation(fields: [batchId], references: [id], onDelete: Cascade)
+  selectedSemester String?  @default("semester1")
+  statusFilter    String?  @default("all")
+  updatedAt       DateTime @updatedAt
+}
+
+model Attendance {
+  id              Int              @id @default(autoincrement())
+  status          AttendanceStatus @default(present)
+  checkInTime     DateTime?
+  checkOutTime    DateTime?
+  remarks         String?
+  markedBy        Int?
+  markedAt        DateTime         @default(now())
+  
+  studentId       Int
+  student         Student          @relation(fields: [studentId], references: [id], onDelete: Cascade)
+  classSessionId  Int
+  classSession    ClassSession     @relation(fields: [classSessionId], references: [id], onDelete: Cascade)
+  classroomId     Int
+  classroom       Classroom        @relation(fields: [classroomId], references: [id], onDelete: Cascade)
+  @@unique([studentId, classSessionId])
+  @@index([studentId])
+  @@index([classSessionId])
+  @@index([status])
+}
+
+enum AttendanceStatus {
+  present
+  absent
+  late
+  excused
+  holiday
+}
+
+// ============================================
+// ATTENDANCE ANALYTICS
+// ============================================
+
+model AttendanceSummary {
+  id              Int              @id @default(autoincrement())
+  studentId       Int
+  classroomId     Int
+  totalSessions   Int              @default(0)
+  presentCount    Int              @default(0)
+  absentCount     Int              @default(0)
+  lateCount       Int              @default(0)
+  excusedCount    Int              @default(0)
+  percentage      Float            @default(0)
+  lastUpdated     DateTime         @default(now())
+  
+  student         Student          @relation(fields: [studentId], references: [id], onDelete: Cascade)
+  classroom       Classroom        @relation(fields: [classroomId], references: [id], onDelete: Cascade)
+  
+  @@unique([studentId, classroomId])
+  @@index([studentId])
+  @@index([classroomId])
+  @@index([percentage])
+}
+
+model ClassSession {
+  id              Int              @id @default(autoincrement())
+  title           String
+  date            DateTime         @default(now())
+  startTime       DateTime?
+  endTime         DateTime?
+  syllabusCovered String?
+  notes           String?
+  materialUrl     String?
+  sessionType     SessionType      @default(regular)
+  
+  classroomId     Int
+  classroom       Classroom        @relation(fields: [classroomId], references: [id], onDelete: Cascade)
+  facultyId       Int?
+  faculty         Faculty?         @relation(fields: [facultyId], references: [id])
+  attendances     Attendance[]
+  
+  createdAt       DateTime         @default(now())
+  updatedAt       DateTime         @updatedAt
+  
+  @@unique([classroomId, date, startTime])
+  @@index([date])
+  @@index([classroomId, date])
+  @@index([facultyId])
+}
+
+enum SessionType {
+  regular
+  makeup
+  special
+  exam
+  holiday
+}
