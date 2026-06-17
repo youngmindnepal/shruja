@@ -55,7 +55,7 @@ export default function ClassroomPage() {
   const [loading, setLoading] = useState(true);
   const [searchTerm, setSearchTerm] = useState('');
   const [departmentFilter, setDepartmentFilter] = useState('all');
-  const [batchStatusFilter, setBatchStatusFilter] = useState('active');
+  const [batchStatusFilter, setBatchStatusFilter] = useState('all');
   const [viewMode, setViewMode] = useState('card');
   const [batches, setBatches] = useState([]);
   const [allDepartments, setAllDepartments] = useState([]);
@@ -65,6 +65,7 @@ export default function ClassroomPage() {
   const [message, setMessage] = useState(null);
   const [selectedSemester, setSelectedSemester] = useState({});
   const [statusFilter, setStatusFilter] = useState({});
+  const [classroomStatusFilter, setClassroomStatusFilter] = useState({});
   const [showCreateModal, setShowCreateModal] = useState(false);
   const [showEditModal, setShowEditModal] = useState(false);
   const [editingClassroom, setEditingClassroom] = useState(null);
@@ -73,7 +74,7 @@ export default function ClassroomPage() {
     name: '',
     code: '',
     capacity: '',
-    status: 'inactive',
+    status: 'active',
     semester: 'semester1',
     departmentId: '',
     courseId: '',
@@ -111,6 +112,8 @@ export default function ClassroomPage() {
   const [absenteesStudentFilter, setAbsenteesStudentFilter] = useState('all');
   const batchRefs = useRef({});
   const scrollContainerRef = useRef(null);
+  const [editFormErrors, setEditFormErrors] = useState({});
+  const [loadingEditCourses, setLoadingEditCourses] = useState(false);
 
   const hasRead = can('classroom', 'read');
   const hasCreate = can('classroom', 'create');
@@ -136,6 +139,7 @@ export default function ClassroomPage() {
     setMessage({ type, title, text: String(text || '') });
     setTimeout(() => setMessage(null), type === 'error' ? 5000 : 3000);
   }, []);
+
   const formatDate = (d) => {
     if (!d) return 'N/A';
     try {
@@ -158,12 +162,14 @@ export default function ClassroomPage() {
       return 'N/A';
     }
   };
+
   const getStatusStyle = (s) =>
     ({
       active: { bg: '#dcfce7', color: '#16a34a', label: 'Active' },
       inactive: { bg: '#fef2f2', color: '#dc2626', label: 'Inactive' },
       archived: { bg: '#f1f5f9', color: '#64748b', label: 'Archived' },
     }[s] || { bg: '#fef2f2', color: '#dc2626', label: 'Inactive' });
+
   const getClassroomsForBatch = useCallback(
     (bid) => allClassrooms.filter((c) => c.batchId === bid),
     [allClassrooms]
@@ -185,11 +191,17 @@ export default function ClassroomPage() {
     },
     [getClassroomsForBatch]
   );
+
   const totalActiveClassrooms = useMemo(
     () => allClassrooms.filter((c) => c.status === 'active').length,
     [allClassrooms]
   );
+  const totalInactiveClassrooms = useMemo(
+    () => allClassrooms.filter((c) => c.status !== 'active').length,
+    [allClassrooms]
+  );
   const totalClassrooms = useMemo(() => allClassrooms.length, [allClassrooms]);
+
   const getBatchActiveCount = useCallback(
     (bid) =>
       getClassroomsForBatch(bid).filter((c) => c.status === 'active').length,
@@ -199,6 +211,24 @@ export default function ClassroomPage() {
     (bid) => getClassroomsForBatch(bid).length,
     [getClassroomsForBatch]
   );
+  const getBatchInactiveCount = useCallback(
+    (bid) =>
+      getClassroomsForBatch(bid).filter((c) => c.status !== 'active').length,
+    [getClassroomsForBatch]
+  );
+
+  const getSemesterCounts = useCallback(
+    (bid, sem) => {
+      const classrooms = getClassroomsForSemester(bid, sem);
+      return {
+        total: classrooms.length,
+        active: classrooms.filter((c) => c.status === 'active').length,
+        inactive: classrooms.filter((c) => c.status !== 'active').length,
+      };
+    },
+    [getClassroomsForSemester]
+  );
+
   const getAttendanceColor = useCallback((p) => {
     if (p >= 75) return '#16a34a';
     if (p >= 60) return '#f59e0b';
@@ -206,19 +236,71 @@ export default function ClassroomPage() {
     return '#dc2626';
   }, []);
 
-  // Get unique student list for dropdown
+  const filteredFaculties = useMemo(() => {
+    if (!facultySearchQuery.trim()) return allFaculties;
+    const query = facultySearchQuery.toLowerCase();
+    return allFaculties.filter(
+      (f) =>
+        f.name?.toLowerCase().includes(query) ||
+        f.email?.toLowerCase().includes(query) ||
+        f.designation?.toLowerCase().includes(query)
+    );
+  }, [allFaculties, facultySearchQuery]);
+
+  const validateEditForm = useCallback(() => {
+    const errors = {};
+    if (!editForm.name?.trim()) errors.name = 'Name is required';
+    if (!editForm.code?.trim()) errors.code = 'Code is required';
+    if (
+      editForm.capacity &&
+      (isNaN(editForm.capacity) || parseInt(editForm.capacity) < 1)
+    )
+      errors.capacity = 'Invalid capacity';
+    setEditFormErrors(errors);
+    return Object.keys(errors).length === 0;
+  }, [editForm]);
+
+  const fetchEditCourses = useCallback(
+    async (departmentId) => {
+      if (!departmentId) {
+        setEditCourses([]);
+        return;
+      }
+      setLoadingEditCourses(true);
+      try {
+        const data = await gql(
+          `query($deptId:Int!){department(id:$deptId){courses{id name code semester}}}`,
+          { deptId: parseInt(departmentId) }
+        );
+        setEditCourses(data?.department?.courses || []);
+      } catch (err) {
+        try {
+          const data = await gql(
+            `query($deptId:Int!){courses(departmentId:$deptId){id name code semester}}`,
+            { deptId: parseInt(departmentId) }
+          );
+          setEditCourses(data?.courses || []);
+        } catch (err2) {
+          setEditCourses([]);
+        }
+      } finally {
+        setLoadingEditCourses(false);
+      }
+    },
+    [gql]
+  );
+
   const absenteesStudentList = useMemo(() => {
     if (!absenteesByDate || !Object.keys(absenteesByDate).length) return [];
     const studentSet = new Map();
     Object.values(absenteesByDate).forEach((info) => {
       info.absentees.forEach((a) => {
-        if (!studentSet.has(a.studentId)) {
+        if (!studentSet.has(a.studentId))
           studentSet.set(a.studentId, {
             studentId: a.studentId,
             studentName: a.studentName,
             rollNumber: a.rollNumber,
           });
-        }
       });
     });
     return Array.from(studentSet.values()).sort((a, b) =>
@@ -226,20 +308,17 @@ export default function ClassroomPage() {
     );
   }, [absenteesByDate]);
 
-  // Filtered absentees based on student dropdown selection
   const filteredAbsenteesByDate = useMemo(() => {
     if (!absenteesByDate || !Object.keys(absenteesByDate).length) return {};
     if (absenteesStudentFilter === 'all') return absenteesByDate;
-
     const studentId = parseInt(absenteesStudentFilter);
     const filtered = {};
     Object.entries(absenteesByDate).forEach(([date, info]) => {
       const matchedAbsentees = info.absentees.filter(
         (a) => a.studentId === studentId
       );
-      if (matchedAbsentees.length > 0) {
+      if (matchedAbsentees.length > 0)
         filtered[date] = { ...info, absentees: matchedAbsentees };
-      }
     });
     return filtered;
   }, [absenteesByDate, absenteesStudentFilter]);
@@ -256,6 +335,7 @@ export default function ClassroomPage() {
       const classroomSummaries = [];
       const studentMap = {};
       const absenteesByDateMap = {};
+
       let batchStudents = [];
       try {
         const d = await gql(
@@ -276,6 +356,7 @@ export default function ClassroomPage() {
       } catch (err) {
         console.error('Failed to fetch batch students:', err);
       }
+
       for (const classroom of activeClassrooms) {
         try {
           const d = await gql(
@@ -286,6 +367,7 @@ export default function ClassroomPage() {
           const totalSessions = sessions.length;
           let presentCount = 0,
             absentCount = 0;
+
           batchStudents.forEach((s) => {
             if (studentMap[s.id])
               studentMap[s.id].classrooms[classroom.id] = {
@@ -297,6 +379,7 @@ export default function ClassroomPage() {
                 percentage: 0,
               };
           });
+
           sessions.forEach((session) => {
             const dateStr = new Date(session.date).toLocaleDateString();
             const isoDate = new Date(session.date).toISOString().split('T')[0];
@@ -305,6 +388,7 @@ export default function ClassroomPage() {
                 displayDate: dateStr,
                 absentees: [],
               };
+
             (session.attendances || []).forEach((att) => {
               if (att.status === 'present') presentCount++;
               else if (att.status === 'absent') {
@@ -329,17 +413,20 @@ export default function ClassroomPage() {
                 studentMap[att.studentId].classrooms[classroom.id].present++;
             });
           });
+
           Object.values(studentMap).forEach((s) => {
             const cr = s.classrooms[classroom.id];
             if (cr && cr.total > 0)
               cr.percentage = (cr.present / cr.total) * 100;
           });
+
           const last =
             sessions.length > 0
               ? sessions.reduce((latest, s) =>
                   new Date(s.date) > new Date(latest.date) ? s : latest
                 )
               : null;
+
           classroomSummaries.push({
             classroomId: classroom.id,
             classroomName: classroom.name,
@@ -368,6 +455,7 @@ export default function ClassroomPage() {
           });
         }
       }
+
       const studentSummaries = Object.values(studentMap)
         .filter((s) => Object.keys(s.classrooms).length > 0)
         .map((s) => {
@@ -389,12 +477,14 @@ export default function ClassroomPage() {
         .sort((a, b) =>
           (a.studentName || '').localeCompare(b.studentName || '')
         );
+
       const sorted = {};
       Object.keys(absenteesByDateMap)
         .sort((a, b) => new Date(b) - new Date(a))
         .forEach((d) => {
           sorted[d] = absenteesByDateMap[d];
         });
+
       return { classroomSummaries, studentSummaries, absenteesByDate: sorted };
     },
     [gql, getClassroomsForSemester]
@@ -438,9 +528,7 @@ export default function ClassroomPage() {
         totalPresent: tp,
         totalSessions: ts,
         avgPercentage: ts > 0 ? (tp / ts) * 100 : 0,
-        summary: s.classroomSummaries,
         studentCount: s.studentSummaries.length,
-        absenteesByDate: s.absenteesByDate || {},
       };
     },
     [batchAttendanceSummaries]
@@ -540,7 +628,6 @@ export default function ClassroomPage() {
       showMessage,
       attendanceReportBatch,
       fetchBatchAttendanceSummary,
-      batchAttendanceSummaries,
     ]
   );
 
@@ -572,6 +659,7 @@ export default function ClassroomPage() {
     },
     [showMessage]
   );
+
   const exportClassroomReportToCSV = useCallback(() => {
     if (!attendanceReportData?.length) return;
     exportToCSV(
@@ -591,6 +679,7 @@ export default function ClassroomPage() {
       }_Classroom`
     );
   }, [attendanceReportData, attendanceReportBatch, exportToCSV, formatDate]);
+
   const exportStudentReportToCSV = useCallback(() => {
     if (!studentAttendanceData?.length || !attendanceReportData?.length) return;
     exportToCSV(
@@ -620,6 +709,7 @@ export default function ClassroomPage() {
     attendanceReportBatch,
     exportToCSV,
   ]);
+
   const exportAbsenteesToCSV = useCallback(() => {
     const data = [];
     Object.entries(filteredAbsenteesByDate).forEach(([d, info]) => {
@@ -645,6 +735,7 @@ export default function ClassroomPage() {
       }_Absentees`
     );
   }, [filteredAbsenteesByDate, attendanceReportBatch, exportToCSV]);
+
   const printReport = useCallback(() => {
     const w = window.open('', '_blank', 'width=1200,height=800');
     if (!w) return;
@@ -689,6 +780,7 @@ export default function ClassroomPage() {
     reportViewTab,
     filteredAbsenteesByDate,
   ]);
+
   const toggleDate = useCallback(
     (d) => setExpandedDate((p) => (p === d ? null : d)),
     []
@@ -724,41 +816,53 @@ export default function ClassroomPage() {
       setLoading(false);
     }
   }, [gql, searchTerm, batchStatusFilter, showMessage]);
+
   const fetchPreferences = useCallback(async () => {
     try {
       const p =
         (
           await gql(
-            `query{allBatchPreferences{id batchId selectedSemester statusFilter}}`
+            `query{allBatchPreferences{id batchId selectedSemester statusFilter classroomStatusFilter}}`
           )
         )?.allBatchPreferences || [];
       const sm = {},
-        fm = {};
+        fm = {},
+        csf = {};
       p.forEach((x) => {
         if (x.selectedSemester) sm[x.batchId] = x.selectedSemester;
         if (x.statusFilter) fm[x.batchId] = x.statusFilter;
+        if (x.classroomStatusFilter) csf[x.batchId] = x.classroomStatusFilter;
       });
       setSelectedSemester(sm);
       setStatusFilter(fm);
+      setClassroomStatusFilter(csf);
     } catch {}
   }, [gql]);
+
   const savePreference = useCallback(
-    async (bid, sem, filter) => {
+    async (bid, sem, filter, csf) => {
       try {
         await gql(
-          `mutation SaveBatchPreference($batchId:Int!,$selectedSemester:String,$statusFilter:String){saveBatchPreference(batchId:$batchId,selectedSemester:$selectedSemester,statusFilter:$statusFilter){id}}`,
-          { batchId: bid, selectedSemester: sem, statusFilter: filter }
+          `mutation SaveBatchPreference($batchId:Int!,$selectedSemester:String,$statusFilter:String,$classroomStatusFilter:String){saveBatchPreference(batchId:$batchId,selectedSemester:$selectedSemester,statusFilter:$statusFilter,classroomStatusFilter:$classroomStatusFilter){id}}`,
+          {
+            batchId: parseInt(bid),
+            selectedSemester: sem || null,
+            statusFilter: filter || null,
+            classroomStatusFilter: csf || null,
+          }
         );
       } catch {}
     },
     [gql]
   );
+
   useEffect(() => {
     if (hasRead) {
       fetchAllData();
       fetchPreferences();
     }
   }, [hasRead, fetchAllData, fetchPreferences]);
+
   useEffect(() => {
     const h = (e) => {
       if (
@@ -772,6 +876,7 @@ export default function ClassroomPage() {
     document.addEventListener('mousedown', h);
     return () => document.removeEventListener('mousedown', h);
   }, []);
+
   const filteredBatches = useMemo(() => {
     let r = batches;
     if (departmentFilter !== 'all')
@@ -780,6 +885,7 @@ export default function ClassroomPage() {
       );
     return r;
   }, [batches, departmentFilter]);
+
   const activeBatches = useMemo(
     () => filteredBatches.filter((b) => b.status === 'active').length,
     [filteredBatches]
@@ -788,6 +894,7 @@ export default function ClassroomPage() {
     () => filteredBatches.filter((b) => b.status !== 'active').length,
     [filteredBatches]
   );
+
   const scrollToBatch = useCallback((bid) => {
     setTimeout(() => {
       const el = batchRefs.current[bid];
@@ -802,6 +909,7 @@ export default function ClassroomPage() {
       }
     }, 150);
   }, []);
+
   const toggleBatch = useCallback(
     (bid) => {
       setExpandedBatch((p) => {
@@ -812,6 +920,7 @@ export default function ClassroomPage() {
     },
     [scrollToBatch]
   );
+
   const openAttendanceReport = useCallback(
     async (batch, semester) => {
       setAttendanceReportBatch({ ...batch, selectedSemester: semester });
@@ -829,34 +938,53 @@ export default function ClassroomPage() {
     },
     [fetchBatchAttendanceSummary]
   );
+
   const handleSelectSemester = useCallback(
     (bid, sem) => {
       setSelectedSemester((p) => {
         const ns = p[bid] === sem ? null : sem;
-        savePreference(bid, ns, statusFilter[bid] || 'all');
+        savePreference(
+          bid,
+          ns,
+          statusFilter[bid] || 'all',
+          classroomStatusFilter[bid] || 'all'
+        );
         return { ...p, [bid]: ns };
       });
     },
-    [savePreference, statusFilter]
+    [savePreference, statusFilter, classroomStatusFilter]
   );
-  const handleStatusFilter = useCallback(
+
+  const handleClassroomStatusFilter = useCallback(
     (bid, f) => {
-      setStatusFilter((p) => {
-        const nf = p[bid] === f ? 'all' : f;
-        savePreference(bid, selectedSemester[bid] || null, nf);
-        return { ...p, [bid]: nf };
+      setClassroomStatusFilter((prev) => {
+        const currentFilter = prev[bid] || 'all';
+        const newFilter = currentFilter === f ? 'all' : f;
+        savePreference(
+          bid,
+          selectedSemester[bid] || null,
+          statusFilter[bid] || 'all',
+          newFilter
+        );
+        return { ...prev, [bid]: newFilter };
       });
     },
-    [savePreference, selectedSemester]
+    [savePreference, selectedSemester, statusFilter]
   );
+
   const getFilteredClassrooms = useCallback(
     (bid, sem) => {
       const c = getClassroomsForSemester(bid, sem);
-      const f = statusFilter[bid] || 'all';
-      return f === 'all' ? c : c.filter((x) => x.status === f);
+      const classroomFilter = classroomStatusFilter[bid] || 'all';
+      let filtered = c;
+      if (classroomFilter !== 'all') {
+        filtered = filtered.filter((x) => x.status === classroomFilter);
+      }
+      return filtered;
     },
-    [getClassroomsForSemester, statusFilter]
+    [getClassroomsForSemester, classroomStatusFilter]
   );
+
   const handleToggleClassroomStatus = useCallback(
     async (cls) => {
       const key = `s-${cls.id}`;
@@ -892,6 +1020,7 @@ export default function ClassroomPage() {
     },
     [updatingStatus, gql, showMessage]
   );
+
   const handleDeleteClassroom = useCallback(
     async (cls) => {
       if (!confirm(`Delete "${cls.name}"?`)) return;
@@ -910,6 +1039,7 @@ export default function ClassroomPage() {
     },
     [gql, showMessage, allClassrooms]
   );
+
   const handleDeleteAllClassrooms = useCallback(
     async (bid, bname) => {
       const cls = getClassroomsForBatch(bid);
@@ -937,30 +1067,43 @@ export default function ClassroomPage() {
     },
     [gql, showMessage, allClassrooms, getClassroomsForBatch]
   );
-  const openEditModal = useCallback((cls) => {
-    setEditingClassroom(cls);
-    setEditForm({
-      name: cls.name || '',
-      code: cls.code || '',
-      capacity: cls.capacity || '',
-      status: cls.status || 'inactive',
-      semester: cls.semester || 'semester1',
-      departmentId: cls.department?.id || '',
-      courseId: cls.course?.id || '',
-      facultyId: cls.faculty?.id || '',
-    });
-    setFacultySearchQuery('');
-    setShowEditModal(true);
-  }, []);
+
+  const openEditModal = useCallback(
+    (cls) => {
+      setEditingClassroom(cls);
+      setEditForm({
+        name: cls.name || '',
+        code: cls.code || '',
+        capacity: cls.capacity || '',
+        status: cls.status || 'active',
+        semester: cls.semester || 'semester1',
+        departmentId: cls.department?.id || '',
+        courseId: cls.course?.id || '',
+        facultyId: cls.faculty?.id || '',
+      });
+      setEditFormErrors({});
+      setFacultySearchQuery(cls.faculty?.name || '');
+      setShowFacultyDropdown(false);
+      setShowEditModal(true);
+      if (cls.department?.id) {
+        fetchEditCourses(cls.department.id);
+      } else {
+        setEditCourses([]);
+      }
+    },
+    [fetchEditCourses]
+  );
+
   const saveEdit = useCallback(async () => {
+    if (!validateEditForm()) return;
     setSavingEdit(true);
     try {
       await gql(
-        `mutation($id:Int!,$name:String,$code:String,$capacity:Int,$status:String,$deptId:Int,$semester:String,$courseId:Int,$facultyId:Int){updateClassroom(id:$id,name:$name,code:$code,capacity:$capacity,status:$status,departmentId:$deptId,semester:$semester,courseId:$courseId,facultyId:$facultyId){id}}`,
+        `mutation($id:Int!,$name:String,$code:String,$capacity:Int,$status:String,$deptId:Int,$semester:String,$courseId:Int,$facultyId:Int){updateClassroom(id:$id,name:$name,code:$code,capacity:$capacity,status:$status,departmentId:$deptId,semester:$semester,courseId:$courseId,facultyId:$facultyId){id name code capacity status semester department{id name code}course{id name code}faculty{id name email}}}`,
         {
           id: parseInt(editingClassroom.id),
-          name: editForm.name,
-          code: editForm.code,
+          name: editForm.name.trim(),
+          code: editForm.code.trim(),
           capacity: editForm.capacity ? parseInt(editForm.capacity) : null,
           status: editForm.status,
           deptId: editForm.departmentId
@@ -973,13 +1116,37 @@ export default function ClassroomPage() {
       );
       showMessage('success', 'Updated');
       setShowEditModal(false);
-      fetchAllData();
+      await fetchAllData();
     } catch (e) {
       showMessage('error', 'Error', e.message);
     } finally {
       setSavingEdit(false);
     }
-  }, [gql, showMessage, editingClassroom, editForm, fetchAllData]);
+  }, [
+    gql,
+    showMessage,
+    editingClassroom,
+    editForm,
+    fetchAllData,
+    validateEditForm,
+  ]);
+
+  const handleEditFieldChange = useCallback(
+    (field, value) => {
+      setEditForm((prev) => ({ ...prev, [field]: value }));
+      setEditFormErrors((prev) => ({ ...prev, [field]: undefined }));
+      if (field === 'departmentId') {
+        setEditForm((prev) => ({ ...prev, courseId: '' }));
+        if (value) {
+          fetchEditCourses(value);
+        } else {
+          setEditCourses([]);
+        }
+      }
+    },
+    [fetchEditCourses]
+  );
+
   const openCreateModal = useCallback(
     (bid, bname, sem, depts, mode = 'semester') => {
       setCreateConfig({
@@ -994,6 +1161,7 @@ export default function ClassroomPage() {
     },
     []
   );
+
   const handleCreateClassrooms = useCallback(async () => {
     if (!selectedCourses.length) {
       showMessage('error', 'Error', 'Select a course');
@@ -1050,6 +1218,7 @@ export default function ClassroomPage() {
     showMessage,
     fetchAllData,
   ]);
+
   const handleQuickAction = useCallback(
     (cls, action) => {
       const base = `/dashboard/classroom/${cls.id}`;
@@ -1082,12 +1251,16 @@ export default function ClassroomPage() {
           className={`fixed top-4 right-4 z-[100] px-4 py-3 rounded-xl shadow-2xl border-l-4 animate-slide-in max-w-sm ${
             message.type === 'success'
               ? 'bg-green-50 border-green-500'
+              : message.type === 'warning'
+              ? 'bg-yellow-50 border-yellow-500'
               : 'bg-red-50 border-red-500'
           }`}
         >
           <div className="flex items-center gap-3">
             {message.type === 'success' ? (
               <Icons.CheckCircle size={20} className="text-green-500" />
+            ) : message.type === 'warning' ? (
+              <Icons.AlertTriangle size={20} className="text-yellow-500" />
             ) : (
               <Icons.AlertCircle size={20} className="text-red-500" />
             )}
@@ -1118,7 +1291,8 @@ export default function ClassroomPage() {
                 Classroom Management
               </h1>
               <p className="text-xs mt-0.5 text-gray-500">
-                Total: {totalActiveClassrooms} active / {totalClassrooms} total
+                Total: {totalActiveClassrooms} active /{' '}
+                {totalInactiveClassrooms} inactive / {totalClassrooms} total
                 classrooms
               </p>
             </div>
@@ -1185,6 +1359,12 @@ export default function ClassroomPage() {
             <div className="flex items-center gap-1 rounded-lg p-1 bg-gray-100">
               {[
                 {
+                  key: 'all',
+                  icon: Icons.Layers,
+                  color: '#f97316',
+                  label: 'All',
+                },
+                {
                   key: 'active',
                   icon: Icons.CheckCircle,
                   color: '#22c55e',
@@ -1193,14 +1373,8 @@ export default function ClassroomPage() {
                 {
                   key: 'inactive',
                   icon: Icons.Archive,
-                  color: '#78716c',
+                  color: '#ef4444',
                   label: 'Inactive',
-                },
-                {
-                  key: 'all',
-                  icon: Icons.Layers,
-                  color: '#f97316',
-                  label: 'All',
                 },
               ].map((t) => (
                 <button
@@ -1313,6 +1487,8 @@ export default function ClassroomPage() {
                 const isExpanded = expandedBatch === batch.id;
                 const st = getStatusStyle(batch.status);
                 const curSem = selectedSemester[batch.id] || 'semester1';
+                const currentClassroomFilter =
+                  classroomStatusFilter[batch.id] || 'all';
                 const filteredClassrooms = getFilteredClassrooms(
                   batch.id,
                   curSem
@@ -1320,6 +1496,7 @@ export default function ClassroomPage() {
                 const fullyCreated = isBatchFullyCreated(batch.id);
                 const bActive = getBatchActiveCount(batch.id);
                 const bTotal = getBatchTotalCount(batch.id);
+                const bInactive = getBatchInactiveCount(batch.id);
                 const attendanceOverview = getBatchAttendanceOverview(
                   batch.id,
                   curSem
@@ -1396,6 +1573,9 @@ export default function ClassroomPage() {
                         <span className="px-2.5 py-1 rounded-full text-xs font-medium bg-blue-50 text-blue-600">
                           {bActive} Active
                         </span>
+                        <span className="px-2.5 py-1 rounded-full text-xs font-medium bg-red-50 text-red-600">
+                          {bInactive} Inactive
+                        </span>
                         <span className="px-2.5 py-1 rounded-full text-xs font-medium bg-gray-200 text-gray-600">
                           {bTotal} Total
                         </span>
@@ -1422,12 +1602,12 @@ export default function ClassroomPage() {
                                 Semester:
                               </span>
                               {SEMESTERS.map((sem) => {
-                                const sc = getClassroomsForSemester(
+                                const counts = getSemesterCounts(
                                   batch.id,
                                   sem.key
                                 );
                                 const isActive = curSem === sem.key;
-                                const hasC = sc.length > 0;
+                                const hasC = counts.total > 0;
                                 return (
                                   <button
                                     key={sem.key}
@@ -1466,7 +1646,13 @@ export default function ClassroomPage() {
                                             : 'bg-gray-100'
                                         }`}
                                       >
-                                        {sc.length}
+                                        <span className="text-green-600">
+                                          {counts.active}a
+                                        </span>{' '}
+                                        /{' '}
+                                        <span className="text-red-600">
+                                          {counts.inactive}i
+                                        </span>
                                       </span>
                                     )}
                                   </button>
@@ -1535,6 +1721,60 @@ export default function ClassroomPage() {
                               </button>
                             </div>
                           </div>
+                          {/* Classroom Status Filter */}
+                          <div className="flex items-center gap-2 mb-2">
+                            <span className="text-xs font-medium text-gray-600">
+                              Show Classrooms:
+                            </span>
+                            <div className="flex items-center gap-1 rounded-lg p-1 bg-white border border-gray-200">
+                              {[
+                                {
+                                  key: 'all',
+                                  icon: Icons.Layers,
+                                  color: '#f97316',
+                                  label: 'All',
+                                },
+                                {
+                                  key: 'active',
+                                  icon: Icons.CheckCircle,
+                                  color: '#22c55e',
+                                  label: 'Active',
+                                },
+                                {
+                                  key: 'inactive',
+                                  icon: Icons.Archive,
+                                  color: '#ef4444',
+                                  label: 'Inactive',
+                                },
+                              ].map((t) => (
+                                <button
+                                  key={t.key}
+                                  onClick={() =>
+                                    handleClassroomStatusFilter(batch.id, t.key)
+                                  }
+                                  className={`px-2.5 py-1 rounded-md text-[11px] font-medium transition-all ${
+                                    currentClassroomFilter === t.key
+                                      ? 'text-white shadow-sm'
+                                      : 'hover:bg-gray-50 text-gray-600'
+                                  }`}
+                                  style={
+                                    currentClassroomFilter === t.key
+                                      ? { backgroundColor: t.color }
+                                      : {}
+                                  }
+                                >
+                                  <t.icon size={11} className="inline mr-1" />
+                                  {t.label} (
+                                  {t.key === 'all'
+                                    ? bTotal
+                                    : t.key === 'active'
+                                    ? bActive
+                                    : bInactive}
+                                  )
+                                </button>
+                              ))}
+                            </div>
+                          </div>
                         </div>
                         <div className="transition-all duration-300">
                           {filteredClassrooms.length === 0 ? (
@@ -1544,7 +1784,11 @@ export default function ClassroomPage() {
                                 className="mx-auto mb-2 text-gray-300"
                               />
                               <p className="text-sm text-gray-500">
-                                No classrooms
+                                {currentClassroomFilter === 'active'
+                                  ? 'No active classrooms'
+                                  : currentClassroomFilter === 'inactive'
+                                  ? 'No inactive classrooms'
+                                  : 'No classrooms'}
                               </p>
                             </div>
                           ) : viewMode === 'card' ? (
@@ -1568,6 +1812,7 @@ export default function ClassroomPage() {
                                           <button
                                             onClick={() => openEditModal(c)}
                                             className="p-1.5 rounded-lg hover:bg-blue-50 text-blue-600"
+                                            title="Edit Classroom"
                                           >
                                             <Icons.Edit2 size={14} />
                                           </button>
@@ -1597,6 +1842,11 @@ export default function ClassroomPage() {
                                         👨‍🏫 {c.faculty.name}
                                       </p>
                                     )}
+                                    <p className="text-[10px] text-gray-400 mb-1">
+                                      {SEMESTERS.find(
+                                        (s) => s.key === c.semester
+                                      )?.label || c.semester}
+                                    </p>
                                     <div className="flex items-center gap-2 text-xs mb-3 text-gray-500">
                                       <span className="px-1.5 py-0.5 rounded bg-gray-100">
                                         {c.code || 'No Code'}
@@ -1666,7 +1916,7 @@ export default function ClassroomPage() {
                                         <Icons.Trash2
                                           size={12}
                                           className="inline mr-1"
-                                        />
+                                        />{' '}
                                         Delete
                                       </button>
                                     )}
@@ -1683,6 +1933,7 @@ export default function ClassroomPage() {
                                       'Classroom',
                                       'Course',
                                       'Faculty',
+                                      'Semester',
                                       'Code',
                                       'Status',
                                       'Actions',
@@ -1731,6 +1982,11 @@ export default function ClassroomPage() {
                                           {c.faculty?.name || '-'}
                                         </td>
                                         <td className="py-3 px-4 text-center text-sm text-gray-600">
+                                          {SEMESTERS.find(
+                                            (s) => s.key === c.semester
+                                          )?.short || c.semester}
+                                        </td>
+                                        <td className="py-3 px-4 text-center text-sm text-gray-600">
                                           {c.code || '-'}
                                         </td>
                                         <td className="py-3 px-4 text-center">
@@ -1762,6 +2018,7 @@ export default function ClassroomPage() {
                                               <button
                                                 onClick={() => openEditModal(c)}
                                                 className="p-1.5 rounded-lg hover:bg-blue-50 text-blue-600"
+                                                title="Edit Classroom"
                                               >
                                                 <Icons.Edit2 size={14} />
                                               </button>
@@ -1772,6 +2029,7 @@ export default function ClassroomPage() {
                                                   handleDeleteClassroom(c)
                                                 }
                                                 className="p-1.5 rounded-lg hover:bg-red-50 text-red-600"
+                                                title="Delete Classroom"
                                               >
                                                 <Icons.Trash2 size={14} />
                                               </button>
@@ -1796,6 +2054,286 @@ export default function ClassroomPage() {
         </div>
       </div>
 
+      {/* EDIT CLASSROOM MODAL */}
+      {showEditModal && editingClassroom && (
+        <div className="fixed inset-0 z-[90] flex items-center justify-center p-4">
+          <div
+            className="absolute inset-0 bg-black/50 backdrop-blur-sm"
+            onClick={() => setShowEditModal(false)}
+          />
+          <div className="relative bg-white rounded-2xl shadow-2xl max-w-lg w-full max-h-[90vh] flex flex-col border border-orange-100">
+            <div className="flex-shrink-0 flex justify-between items-center px-6 py-4 border-b border-orange-100">
+              <div>
+                <h3 className="text-lg font-bold text-orange-600">
+                  Edit Classroom
+                </h3>
+                <p className="text-xs text-gray-500">{editingClassroom.name}</p>
+              </div>
+              <button
+                onClick={() => setShowEditModal(false)}
+                className="p-1 rounded-lg hover:bg-gray-100"
+              >
+                <Icons.X size={20} />
+              </button>
+            </div>
+            <div className="flex-1 overflow-y-auto p-6">
+              <div className="space-y-4">
+                <div>
+                  <label className="block text-xs font-medium text-gray-700 mb-1">
+                    Name *
+                  </label>
+                  <input
+                    type="text"
+                    value={editForm.name}
+                    onChange={(e) =>
+                      handleEditFieldChange('name', e.target.value)
+                    }
+                    className={`w-full px-3 py-2 text-sm border rounded-xl focus:outline-none focus:ring-2 focus:ring-orange-200 ${
+                      editFormErrors.name ? 'border-red-300' : 'border-gray-300'
+                    }`}
+                    placeholder="Classroom name"
+                  />
+                  {editFormErrors.name && (
+                    <p className="text-xs text-red-500 mt-1">
+                      {editFormErrors.name}
+                    </p>
+                  )}
+                </div>
+                <div>
+                  <label className="block text-xs font-medium text-gray-700 mb-1">
+                    Code *
+                  </label>
+                  <input
+                    type="text"
+                    value={editForm.code}
+                    onChange={(e) =>
+                      handleEditFieldChange('code', e.target.value)
+                    }
+                    className={`w-full px-3 py-2 text-sm border rounded-xl focus:outline-none focus:ring-2 focus:ring-orange-200 ${
+                      editFormErrors.code ? 'border-red-300' : 'border-gray-300'
+                    }`}
+                    placeholder="Classroom code"
+                  />
+                  {editFormErrors.code && (
+                    <p className="text-xs text-red-500 mt-1">
+                      {editFormErrors.code}
+                    </p>
+                  )}
+                </div>
+                <div>
+                  <label className="block text-xs font-medium text-gray-700 mb-1">
+                    Capacity
+                  </label>
+                  <input
+                    type="number"
+                    value={editForm.capacity}
+                    onChange={(e) =>
+                      handleEditFieldChange('capacity', e.target.value)
+                    }
+                    className={`w-full px-3 py-2 text-sm border rounded-xl focus:outline-none focus:ring-2 focus:ring-orange-200 ${
+                      editFormErrors.capacity
+                        ? 'border-red-300'
+                        : 'border-gray-300'
+                    }`}
+                    placeholder="Student capacity"
+                    min="1"
+                  />
+                  {editFormErrors.capacity && (
+                    <p className="text-xs text-red-500 mt-1">
+                      {editFormErrors.capacity}
+                    </p>
+                  )}
+                </div>
+                <div>
+                  <label className="block text-xs font-medium text-gray-700 mb-1">
+                    Department
+                  </label>
+                  <select
+                    value={editForm.departmentId}
+                    onChange={(e) =>
+                      handleEditFieldChange('departmentId', e.target.value)
+                    }
+                    className="w-full px-3 py-2 text-sm border border-gray-300 rounded-xl focus:outline-none focus:ring-2 focus:ring-orange-200"
+                  >
+                    <option value="">Select Department</option>
+                    {allDepartments.map((dept) => (
+                      <option key={dept.id} value={dept.id}>
+                        {dept.name} ({dept.code})
+                      </option>
+                    ))}
+                  </select>
+                </div>
+                <div>
+                  <label className="block text-xs font-medium text-gray-700 mb-1">
+                    Course
+                  </label>
+                  {loadingEditCourses ? (
+                    <div className="flex items-center gap-2 text-sm text-gray-500">
+                      <Icons.Loader2 size={14} className="animate-spin" />{' '}
+                      Loading courses...
+                    </div>
+                  ) : (
+                    <select
+                      value={editForm.courseId}
+                      onChange={(e) =>
+                        handleEditFieldChange('courseId', e.target.value)
+                      }
+                      className="w-full px-3 py-2 text-sm border border-gray-300 rounded-xl focus:outline-none focus:ring-2 focus:ring-orange-200"
+                    >
+                      <option value="">Select Course</option>
+                      {editCourses.map((course) => (
+                        <option key={course.id} value={course.id}>
+                          {course.name} ({course.code}) -{' '}
+                          {
+                            SEMESTERS.find((s) => s.key === course.semester)
+                              ?.short
+                          }
+                        </option>
+                      ))}
+                    </select>
+                  )}
+                </div>
+                <div>
+                  <label className="block text-xs font-medium text-gray-700 mb-1">
+                    Semester
+                  </label>
+                  <select
+                    value={editForm.semester}
+                    onChange={(e) =>
+                      handleEditFieldChange('semester', e.target.value)
+                    }
+                    className="w-full px-3 py-2 text-sm border border-gray-300 rounded-xl focus:outline-none focus:ring-2 focus:ring-orange-200"
+                  >
+                    {SEMESTERS.map((sem) => (
+                      <option key={sem.key} value={sem.key}>
+                        {sem.label}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+                <div>
+                  <label className="block text-xs font-medium text-gray-700 mb-1">
+                    Status
+                  </label>
+                  <select
+                    value={editForm.status}
+                    onChange={(e) =>
+                      handleEditFieldChange('status', e.target.value)
+                    }
+                    className="w-full px-3 py-2 text-sm border border-gray-300 rounded-xl focus:outline-none focus:ring-2 focus:ring-orange-200"
+                  >
+                    <option value="active">Active</option>
+                    <option value="inactive">Inactive</option>
+                    <option value="archived">Archived</option>
+                  </select>
+                </div>
+                <div>
+                  <label className="block text-xs font-medium text-gray-700 mb-1">
+                    Faculty
+                  </label>
+                  <div className="relative" ref={facultyDropdownRef}>
+                    <div className="relative">
+                      <Icons.Search
+                        className="absolute left-3 top-1/2 -translate-y-1/2 text-gray-400"
+                        size={14}
+                      />
+                      <input
+                        type="text"
+                        value={facultySearchQuery}
+                        onChange={(e) => {
+                          setFacultySearchQuery(e.target.value);
+                          setShowFacultyDropdown(true);
+                          if (!e.target.value.trim()) {
+                            handleEditFieldChange('facultyId', '');
+                          }
+                        }}
+                        onFocus={() => setShowFacultyDropdown(true)}
+                        className="w-full pl-9 pr-3 py-2 text-sm border border-gray-300 rounded-xl focus:outline-none focus:ring-2 focus:ring-orange-200"
+                        placeholder="Search faculty..."
+                      />
+                    </div>
+                    {showFacultyDropdown && (
+                      <div className="absolute z-10 w-full mt-1 bg-white border border-gray-200 rounded-xl shadow-lg max-h-48 overflow-y-auto">
+                        <button
+                          onClick={() => {
+                            handleEditFieldChange('facultyId', '');
+                            setFacultySearchQuery('');
+                            setShowFacultyDropdown(false);
+                          }}
+                          className="w-full px-4 py-2 text-sm text-left text-gray-500 hover:bg-gray-50"
+                        >
+                          No Faculty
+                        </button>
+                        {filteredFaculties.map((faculty) => (
+                          <button
+                            key={faculty.id}
+                            onClick={() => {
+                              handleEditFieldChange('facultyId', faculty.id);
+                              setFacultySearchQuery(faculty.name);
+                              setShowFacultyDropdown(false);
+                            }}
+                            className="w-full px-4 py-2 text-sm text-left hover:bg-orange-50 flex items-center justify-between"
+                          >
+                            <div>
+                              <span className="font-medium text-gray-900">
+                                {faculty.name}
+                              </span>
+                              {faculty.designation && (
+                                <span className="text-xs text-gray-500 ml-2">
+                                  ({faculty.designation})
+                                </span>
+                              )}
+                            </div>
+                            {editForm.facultyId === faculty.id && (
+                              <Icons.Check
+                                size={16}
+                                className="text-green-500"
+                              />
+                            )}
+                          </button>
+                        ))}
+                        {filteredFaculties.length === 0 && (
+                          <div className="px-4 py-2 text-sm text-gray-500 text-center">
+                            No faculty found
+                          </div>
+                        )}
+                      </div>
+                    )}
+                  </div>
+                  {editForm.facultyId && (
+                    <p className="text-xs text-green-600 mt-1">
+                      ✓ Faculty assigned
+                    </p>
+                  )}
+                </div>
+              </div>
+            </div>
+            <div className="flex-shrink-0 flex gap-3 px-6 py-4 border-t border-orange-100 bg-gray-50">
+              <button
+                onClick={() => setShowEditModal(false)}
+                className="flex-1 px-4 py-2 border border-gray-300 rounded-xl text-sm hover:bg-white"
+              >
+                Cancel
+              </button>
+              <button
+                onClick={saveEdit}
+                disabled={savingEdit}
+                className="flex-1 px-4 py-2 bg-gradient-to-r from-orange-500 to-red-500 text-white rounded-xl text-sm font-medium hover:shadow-lg disabled:opacity-50 flex items-center justify-center gap-2"
+              >
+                {savingEdit ? (
+                  <>
+                    <Icons.Loader2 size={14} className="animate-spin" />{' '}
+                    Saving...
+                  </>
+                ) : (
+                  'Save Changes'
+                )}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
       {/* ATTENDANCE REPORT MODAL */}
       {showAttendanceReport && (
         <div className="fixed inset-0 z-[90] flex items-center justify-center p-4">
@@ -1818,46 +2356,25 @@ export default function ClassroomPage() {
               </div>
               <div className="flex items-center gap-2">
                 <div className="flex bg-gray-100 rounded-lg p-1 mr-2">
-                  <button
-                    onClick={() => setReportViewTab('classroom')}
-                    className={`px-3 py-1.5 rounded-md text-xs font-medium ${
-                      reportViewTab === 'classroom'
-                        ? 'bg-white text-gray-800 shadow-sm'
-                        : 'text-gray-500'
-                    }`}
-                  >
-                    <Icons.BookOpen size={12} className="inline mr-1" />
-                    Classroom
-                  </button>
-                  <button
-                    onClick={() => setReportViewTab('student')}
-                    className={`px-3 py-1.5 rounded-md text-xs font-medium ${
-                      reportViewTab === 'student'
-                        ? 'bg-white text-gray-800 shadow-sm'
-                        : 'text-gray-500'
-                    }`}
-                  >
-                    <Icons.Users size={12} className="inline mr-1" />
-                    Students
-                  </button>
-                  <button
-                    onClick={() => setReportViewTab('absentees')}
-                    className={`px-3 py-1.5 rounded-md text-xs font-medium ${
-                      reportViewTab === 'absentees'
-                        ? 'bg-white text-gray-800 shadow-sm'
-                        : 'text-gray-500'
-                    }`}
-                  >
-                    <Icons.AlertTriangle size={12} className="inline mr-1" />
-                    Absentees
-                  </button>
+                  {['classroom', 'student', 'absentees'].map((tab) => (
+                    <button
+                      key={tab}
+                      onClick={() => setReportViewTab(tab)}
+                      className={`px-3 py-1.5 rounded-md text-xs font-medium capitalize ${
+                        reportViewTab === tab
+                          ? 'bg-white text-gray-800 shadow-sm'
+                          : 'text-gray-500'
+                      }`}
+                    >
+                      {tab}
+                    </button>
+                  ))}
                 </div>
                 <button
                   onClick={printReport}
                   className="px-3 py-1.5 rounded-lg text-xs font-medium bg-purple-50 text-purple-700 hover:bg-purple-100 border border-purple-200 flex items-center gap-1"
                 >
-                  <Icons.Printer size={12} />
-                  Print
+                  <Icons.Printer size={12} /> Print
                 </button>
                 <button
                   onClick={
@@ -1869,8 +2386,7 @@ export default function ClassroomPage() {
                   }
                   className="px-3 py-1.5 rounded-lg text-xs font-medium bg-green-50 text-green-700 hover:bg-green-100 border border-green-200 flex items-center gap-1"
                 >
-                  <Icons.Download size={12} />
-                  Excel
+                  <Icons.Download size={12} /> Excel
                 </button>
                 <button
                   onClick={() => setShowAttendanceReport(false)}
@@ -2242,7 +2758,6 @@ export default function ClassroomPage() {
                         <h4 className="font-semibold text-gray-800">
                           📋 Absentees Report by Date
                         </h4>
-                        {/* Student Dropdown Filter */}
                         <div className="flex items-center gap-2">
                           <span className="text-xs text-gray-600">
                             Filter Student:

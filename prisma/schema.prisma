@@ -454,6 +454,7 @@ model BatchPreference {
   batch           Batch    @relation(fields: [batchId], references: [id], onDelete: Cascade)
   selectedSemester String?  @default("semester1")
   statusFilter    String?  @default("all")
+  classroomStatusFilter   String?
   updatedAt       DateTime @updatedAt
 }
 
